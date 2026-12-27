@@ -23,34 +23,32 @@ stores data in HDF5 and runs on PySide6 or PyQt6. References like [05 §8.7] poi
 | Can `.mat` class objects be read without Matlab? | `mat-io` 1.0.2 read its own Matlab-written samples (user/handle classes, function handles, Maps, tables; v7 and v7.3). **Not yet tried on a real `cExperiment.mat`** |
 | Can `mat-io` live in BABY's environment? | **No**: it needs numpy >= 2.2, BABY needs numpy < 2 |
 
-## 2. Decisions needed from you
+## 2. Decisions
 
-Defaults apply unless you say otherwise. Q1-Q3 affect the work most.
-
-| # | Question | Default |
+| # | Question | Decision |
 |---|---|---|
-| Q1 | Is OMERO still used, and for what? Much of the Matlab path looks broken ([04 §8, §10]) and `omero-py` is a heavy, awkward install | Last phase, optional extra: read images, download/upload experiment files. Nothing else depends on it |
-| Q2 | Reproduce Matlab bugs or fix them? (§9) | Fix and document; bug-compatible values are not offered |
-| Q3 | Which extraction variants do you use? | Port every measure that can run, once, in one engine (§6) |
-| Q4 | Curation images are displayed upside down (row 1 at the bottom, unlike the creation window; [05 §4.2]). Keep? | Keep, with one constant to flip it |
-| Q5 | Track colours reshuffle at every trap visit. Keep? | Stable colour per label, same `jet` palette |
-| Q6 | Must old PNG image caches stay readable? | No; regenerate |
-| Q7 | Can you supply one or two real experiments (`.mat` + images), ideally including a DISCO-era and a mother machine one? | Needed to finish phase 1; synthetic tests cannot prove conversion |
+| Q1 | OMERO | **Skipped for now.** No extra and no code; phase 7 is deferred |
+| Q2 | Reproduce Matlab bugs or fix them? (§9) | **Fix** and document; bug-compatible values are not offered |
+| Q3 | Which extraction variants? | **All**, once each, in one engine, including the two that cannot run in Matlab (§6) |
+| Q4 | Curation images are displayed upside down (row 1 at the bottom, unlike the creation window; [05 §4.2]) | **Keep** |
+| Q5 | Track colours reshuffle at every trap visit | Default, not yet confirmed: stable colour per label, same `jet` palette |
+| Q6 | Must old PNG image caches stay readable? | Default, not yet confirmed: no; regenerate |
+| Q7 | Real experiments for testing (`.mat` + images), ideally including a DISCO-era and a mother machine one | Available later. Phase 1 can start with synthetic files, but its go/no-go waits for real ones |
+| Q8 | File formats | **ND2 added**, through the `nd2` package |
 
 ## 3. Dependencies and packaging
 
 ```toml
 [project.optional-dependencies]
-gui        = ["qtpy", "pyqtgraph", "h5py", "tifffile"]
+gui        = ["qtpy", "pyqtgraph", "h5py", "tifffile", "nd2"]
 pyside6    = ["PySide6"]
 pyqt6      = ["PyQt6"]
-bioformats = ["bioio-bioformats"]      # brings a JVM; only for proprietary formats
-omero      = ["omero-py"]              # phase 7, if wanted
+bioformats = ["bioio-bioformats"]      # brings a JVM; only for other proprietary formats
 
 [project.gui-scripts]
 baby-gui = "baby.gui.app:main"
 [project.scripts]
-baby-gui-convert = "baby.gui.convert.cli:main"
+baby-gui-convert = "baby.gui.convert.cli:main"   # added in phase 1
 ```
 
 Install with `pip install "baby-seg[gui,pyside6]"` or `[gui,pyqt6]`.
@@ -61,6 +59,7 @@ Install with `pip install "baby-seg[gui,pyside6]"` or `[gui,pyqt6]`.
 | **pyqtgraph** | Fast images, the track plot axes and draggable handles in one pure-Python dependency. Set `PYQTGRAPH_QT_LIB` from qtpy's choice before importing it |
 | **h5py** | Already installed by TensorFlow |
 | **tifffile / imageio** | Image file series. imageio is already a dependency |
+| **nd2** | Reads Nikon ND2 files without Java. Actively maintained, BSD-3. Installed and imported beside TensorFlow 2.14 and numpy 1.26; it brings dask. Very old (JPEG2000) files also need its `legacy` extra |
 | **bioio-bioformats** (optional) | The only route to full Bio-Formats parity, but needs Java and pulls in xarray/dask, so it stays out of the core. The underlying Bio-Formats library is GPL |
 | Not used | napari, zarr, pydantic, an ORM, a plugin system, async frameworks |
 
@@ -87,7 +86,7 @@ python/baby/gui/
     outlines.py        knots <-> pixels, morph, resample, interpolate, PCA rectangle
     store.py           HDF5 read/write (section 5)
   images/
-    readers.py         ImageReader protocol; file series; optional Bio-Formats
+    readers.py         ImageReader protocol; file series; ND2; optional Bio-Formats
     transform.py       flat field, flip, rotate, offset, projection, trap crops ([04 §6])
     cache.py           in-memory + HDF5 trap image cache
   processing/          no Qt imports; each step is a generator yielding progress
@@ -202,7 +201,7 @@ Rules:
 | `trackCellsOverlap`, `...Divide` | `processing/tracking.py` | |
 | `mmRetrackCells` | `processing/mm_retrack.py` | Direct port; BABY's `MMTracker` is not equivalent |
 | `assignMothers`, auto-selection, lineage extraction | `processing/lineage.py` | |
-| `extractCellData*` | `processing/extract.py` | One loop plus a registry of named measures: default, mother machine, params-only, stacks, dilated and peaks |
+| `extractCellData*` | `processing/extract.py` | One loop plus a registry of named measures: default, mother machine, params-only, stacks, dilated, peaks and nuclear localisation. See below |
 | `grsFromCellInf`, `grData`, `fastGRextraction` | `processing/growth.py` | Below |
 | `exportCurated`, `exportStacks`, `save_tiled`, CSV | `processing/export.py` | Uses `baby.io.save_tiled_image`; same filenames and JSON keys |
 | `ImageCache` | `images/cache.py` | Raw dtype with display range applied at draw time, so no re-quantisation; byte limit |
@@ -214,9 +213,19 @@ constraint for daughters (`scipy.optimize.lsq_linear`), and `sgolay` by `scipy.s
 Gaussian process is offered as a third method. Values will be close to, not identical with, SLMtools; tests will state
 the tolerance. Free-knot fitting (`slmfree`) is left out unless you use it.
 
+**Extraction variants that cannot run in Matlab.** Both are ported as reconstructions, marked as such in the code, with
+tests on synthetic cells because no Matlab reference values can exist.
+- `extractCellDataNucLocVariants` uses names that are never defined. They map onto variables that are: `cmask` is
+  `cellLoc`, `proj_fl_img` is `trapImage`, `fl_img` is `trapSections`, `nFl` starts as `nCellFL`, `mX`/`mY` are the pixel
+  row and column grids, and `cImgDW` in the first depth-wise loop is `zImg`. The Kolmogorov-Smirnov background and
+  alpha-radius measures and `nucEstConvDW` can then be computed.
+  Its `gaussianLoc*` fields are only ever set to NaN: there is no algorithm to port, so they are **omitted**.
+- `nucEstConv3` (here and in `extractCellPeaks`) calls `conv3`, which does not exist, and masks the full image with a
+  trap mask. The port uses `scipy.ndimage` on the trap's own sections. The two files normalise differently: by the cell
+  mask in the first, by the image boundary in the second. Both are kept under separate names.
+
 **Not ported**, because it cannot run or is never used: `trackCells` and `findMotherIndex` (missing dependency),
-`extractCellDataNucLocVariants` and `makeSegmentationMovie` (undefined references), `extractCellPeaks`' 3-D estimate,
-`compileCellInformationParamsOnly`, `Nursery`, `AutoSaving`, `LinkedFile`, `uiLinkedFile`, `palette`, `MemAware`.
+`makeSegmentationMovie` (undefined references), `compileCellInformationParamsOnly`, `Nursery`, `AutoSaving`, `LinkedFile`, `uiLinkedFile`, `palette`, `MemAware`.
 
 ## 7. User interface
 
@@ -267,14 +276,20 @@ layout-sensitive part, and converted data lets it be tested against Matlab strai
 
 | Phase | Work | Done when |
 |---|---|---|
-| **0. Groundwork** | Lazy `import baby`; extras; skeleton; CI on both bindings (offscreen) | `import baby` loads no TensorFlow; empty window opens on both |
-| **1. Data and conversion** | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`** |
-| **2. Images** | File series, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
+| **0. Groundwork** (code written, see below) | Lazy `import baby`; extras; skeleton; CI on both bindings (offscreen) | `import baby` loads no TensorFlow; empty window opens on both |
+| **1. Data and conversion** | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`**, once real files are available |
+| **2. Images** | File series, ND2, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
 | **3. Curation** | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
 | **4. Create and traps** | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
 | **5. Segment and retrack** | Model selection, worker, live view, overlap and mother machine trackers | Same labels and outlines as `baby-phone` on the same images; cancel works |
 | **6. Extract and export** | Measures, lineage, growth rates, exports, docs | Training export loads with `baby.io`; `baby-fit-grs` reads the results; README workflow runs start to finish |
-| **7. OMERO** (if wanted) | Reader, annotations | Agreed operations work against a test server |
+| **7. OMERO** (deferred) | Reader, annotations | Agreed operations work against a test server |
+
+**Phase 0 notes.** `baby` now loads `BabyBrain`, `BabyCrawler` and its submodules on first access, which raises its minimum
+Python from 3.6 to 3.7. `baby.gui.qt` picks one binding for both qtpy and pyqtgraph: `QT_API` if set, otherwise PySide6
+and then PyQt6. Tests pass on both bindings with Python 3.11; 3.10 is covered only by the CI workflow. Modules from §4
+are added when they gain content. `baby`'s own `test_bud_assignment` already failed before this work (the current model
+segments 3 cells where the test expects 2), so CI runs only the GUI tests for now.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
@@ -287,7 +302,7 @@ Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable througho
 - `store.py`: save/load round trip, interrupted save, version upgrade.
 - UI: a few smoke tests per window on both bindings, driving shortcuts and clicks. Layout is checked by eye.
 
-## 9. Matlab bugs: proposed handling
+## 9. Matlab bugs: handling
 
 The first two affect existing results or data, so they matter beyond the port. All five were confirmed in the source.
 
@@ -301,7 +316,7 @@ The first two affect existing results or data, so they matter beyond the port. A
 
 Reported by the survey, to confirm when each part is ported: curated Prev/Next order, track row order, copy at the ends
 of the series crashing, changing position when trap 1 is empty, daughter ellipse minor axis never set, mother machine
-`trapBgd*` measured over cells instead of background, excluded-trap indices. The default is to fix them. Full lists:
+`trapBgd*` measured over cells instead of background, excluded-trap indices. They will be fixed. Full lists:
 [01 §13], [02 §10], [03 §13], [04 §10], [05 §11], [06 §8].
 
 ## 10. Risks

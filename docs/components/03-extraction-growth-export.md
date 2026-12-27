@@ -174,7 +174,7 @@ Parameters: `nerode`, `ndilate` disks. Traps are trenches.
 | nonTrapBackground | `(1,ntps)` | the `bgd` above |
 
 #### NucLocVariants
-Also preallocates `nucEstConvDW, gaussianLoc{,Unscaled,DW,DWUnscaled,Bgd,BgdQDev,DWBgd,DWBgdQDev}, ksOptBgd{,DW,Quantile,QuantileDW}, alphaRadius{,DW,Area,AreaDW}`. **The function cannot run**: `nFl`, `proj_fl_img`, `cmask`, `mX`, `mY`, `fl_img`, `ztypes`, `cImgDW` are used undefined (`extractCellDataNucLocVariants.m:526-590`). The gaussian fields are only ever set to NaN. Do not port.
+Also preallocates `nucEstConvDW, gaussianLoc{,Unscaled,DW,DWUnscaled,Bgd,BgdQDev,DWBgd,DWBgdQDev}, ksOptBgd{,DW,Quantile,QuantileDW}, alphaRadius{,DW,Area,AreaDW}`. **The function cannot run**: `nFl`, `proj_fl_img`, `cmask`, `mX`, `mY`, `fl_img`, `ztypes`, `cImgDW` are used undefined (`extractCellDataNucLocVariants.m:526-590`). The gaussian fields are only ever set to NaN. The rest can be reconstructed: see the migration plan §6.
 
 ### 5.4 ParamsOnly (no image access)
 One element. `radius, xloc, yloc` (and `nucArea, distToNuc, radiusAC` if present). `mean, median, max5, std, small*, min, imBackground` exist but stay zero. Width `numel(timepointsToProcess)`. Side effect: may rewrite `timepointsProcessed` (l.19-25). Loop indexes processed flags by position in `timepointsToProcess` (wrong if that is not `1..N`).
