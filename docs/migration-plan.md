@@ -68,7 +68,7 @@ Python support for the GUI is **3.10 and 3.11**: TensorFlow 2.14 sets the ceilin
 **Changes needed in `baby` itself** (small, separate commits):
 1. Make `baby/__init__.py` lazy (module `__getattr__`). Today `import baby` loads TensorFlow, which would delay every
    launch and is not needed for curation.
-2. Add a sampling option to `draw_radial` that matches Matlab. The current default must not change: models depend on it.
+2. ~~Add a sampling option to `draw_radial` that matches Matlab.~~ Done in `baby.gui.model.outlines` instead.
 3. `ellipse_dims` from `MasterTracker` appears to be pixels *divided* by the model pixel size and is not rescaled
    ([02 §10]). The GUI will compute ellipses from masks, so this does not block the port, but it is worth fixing upstream.
 
@@ -81,6 +81,7 @@ python/baby/gui/
   app.py               entry point; start dialog (New / Open / Convert)
   model/               no Qt imports
     experiment.py      Experiment: positions, channels, metadata, marks, groups, config
+    transform.py       image transformation settings
     position.py        Position: traps, cells, lineage, selection; dirty flag; per-trap view
     edits.py           every curation edit as a function on a trap ([05 §8])
     outlines.py        knots <-> pixels, morph, resample, interpolate, PCA rectangle
@@ -93,7 +94,7 @@ python/baby/gui/
     models.py          model-set filtering (from BabyBrain, [02 §3.3])
     segment.py  traps.py  tracking.py  mm_retrack.py
     lineage.py  extract.py  growth.py  export.py
-  convert/             mat_to_raw.py (isolated), raw_to_h5.py, export_raw.m (fallback), cli.py
+  convert/             mat_to_plain.py (isolated), plain_to_h5.py, export_plain.m (fallback), cli.py
   ui/
     curation.py  strip.py  overview.py  trackplot.py  controls.py
     create.py  traps.py  process.py  progress.py  widgets.py
@@ -137,24 +138,25 @@ cannot leave a half-written file. Extracted data is separate so that curation sa
 
 ### `positions/<name>.h5`
 
-Columnar tables, sorted by (trap, tp), instead of one HDF5 group per cell, which would be slow and large.
+Columnar tables, sorted by (trap, tp), instead of one HDF5 group per cell, which would be slow and large. Values of
+variable length are concatenated, with `*_start` columns giving offsets.
 
-| Path | Shape | Content |
-|---|---|---|
-| attrs | | `format`, `version`, position name, image shape, trap shape |
-| `/traps/centre` | (T, N, 2) float | row, col; NaN if not tracked |
-| `/timepoints/processed`, `/timepoints/error` | (T,) bool | |
-| `/cells/{tp,trap,label}` | (n,) int | one row per cell; empty traps have no rows |
-| `/cells/centre` | (n, 2) float32 | row, col within the trap image |
-| `/cells/knot_start` | (n+1,) int | offsets into `/knots` |
-| `/cells/spline` | (n,) uint8 | 0 radial, 1 cartesian (not recorded in Matlab) |
-| `/cells/{autogen,modified,focus,volume,ellipse}` | (n,...) | NaN = missing |
-| `/knots/{radius,angle}` | (k,) float32 | |
-| `/pixels/{cell,index}` | | outline pixels **only** where they cannot be regenerated exactly from the knots |
-| `/original/...` | | same layout; outlines before the first manual edit |
-| `/trap_status/{tp,trap,modified,error}` | (m,) | |
-| `/lineage/{trap,daughter,mother}`, `/selected/{trap,label}` | (m,) | replace the sparse matrices |
-| `/bud_probs/...` | ragged | only if requested at segmentation |
+| Path | Content |
+|---|---|
+| attrs | `format`, `version`, `name`, `image_shape`, `trap_shape`, `has_traps` |
+| `/traps/centre` | (T, N, 2): row, col; NaN if not tracked |
+| `/frames/{processed,to_process}` | bool per frame; frame indices |
+| `/cells/{trap,tp,label}` | one row per cell; empty traps have no rows |
+| `/cells/{centre,ellipse,cartesian,autogen,modified,focus,volume}` | one row per cell; NaN = missing. `cartesian` is the spline type, which Matlab did not record |
+| `/cells/{knot_start,radii,angles}` | knots, in double precision so that outlines are exactly reproducible |
+| `/cells/{pixel_cell,pixel_start,pixels}` | outline pixels **only** where they cannot be regenerated exactly from the knots |
+| `/original/...` | same layout: outlines before the first manual edit; `/original/frames` includes frames that had no cells |
+| `/modified/{trap,tp,time}`, `/errors` | per trap and frame |
+| `/lineage/{trap,daughter,mother}`, `/selected/{trap,label}` | replace the sparse matrices |
+| `/bud_probs/...` | only if requested at segmentation |
+| `/transform` | only if different from that of the experiment |
+| `/files` | image file names per frame, for folders of images |
+| `/legacy` | unused fields of converted files |
 
 `experiment.h5` holds image source, transform settings, trap templates, channels, positions with status flags, model
 config, extraction config, acquisition metadata, times (minutes), groups (`chamberMap`), and marks as `(pos, trap, tp)`
@@ -166,17 +168,22 @@ to one root with a prompt to relocate, replacing three separate Matlab routines.
 ### Converting existing experiments
 
 ```
-cExperiment.mat + *cTimelapse.mat --(1)--> raw tree .h5 --(2)--> new format + report
+cExperiment.mat + *cTimelapse.mat --(1)--> .mat with plain structs --(2)--> new format + report
 ```
 
-1. **`mat_to_raw.py`** dumps the Matlab object tree unchanged. It carries inline script metadata (PEP 723), so
-   `uv run mat_to_raw.py` builds its own temporary environment and avoids the numpy conflict. It should not need Matlab,
-   the original classes or the `baby-gui-migration` stubs, because it reads class names and properties from the file.
-2. **`baby-gui-convert`**, in BABY's environment, maps the raw tree to the new format. All schema knowledge is here,
-   including DISCO class names and legacy variants ([01 §11]).
+`baby-gui-convert FOLDER` runs both steps:
 
-**Fallback**: `export_raw.m` writes the same raw tree from Matlab, so step 2 is unchanged if `mat-io` cannot read, or
-is too slow on, real files. Large nested structs are the main risk, so this is tested first.
+1. **`mat_to_plain.py`** replaces Matlab objects by structs. It carries inline script metadata (PEP 723), so `uv run`
+   builds its own temporary environment and avoids the numpy conflict. It does not need Matlab, the original classes or
+   the `baby-gui-migration` stubs, because it reads class names and properties from the file.
+2. **`plain_to_h5.py`**, in BABY's environment, reads that with `scipy.io.loadmat` and maps it to the new format. All
+   schema knowledge is here, including DISCO class names and legacy variants ([01 §11]).
+
+The intermediate is an ordinary `.mat`, which is simpler than the raw HDF5 tree first proposed.
+
+**Fallback**: `export_plain.m` writes the same plain structs from Matlab, for use with `baby-gui-convert --plain`, if
+`mat-io` cannot read, or is too slow on, real files. **It has not been run in Matlab**: only its handling of structs,
+cells and maps was checked, in Octave.
 
 Rules:
 - Source files are never modified.
@@ -186,6 +193,7 @@ Rules:
 - `marks` are mapped from processed-frame index to raw frame.
 - Nothing is lost silently: unmapped fields go under `/legacy` or are listed in the report, with counts of cells,
   tracks, mothers, edits and marks before and after.
+- Extracted data (`extractedData`, `cellInf`) is copied unchanged, except that trap and position indices become 0-based.
 - The start dialog's **Convert** button runs both steps when `uv` is available, otherwise it shows the command.
 
 ## 6. Feature mapping
@@ -219,7 +227,9 @@ tests on synthetic cells because no Matlab reference values can exist.
   `cellLoc`, `proj_fl_img` is `trapImage`, `fl_img` is `trapSections`, `nFl` starts as `nCellFL`, `mX`/`mY` are the pixel
   row and column grids, and `cImgDW` in the first depth-wise loop is `zImg`. The Kolmogorov-Smirnov background and
   alpha-radius measures and `nucEstConvDW` can then be computed.
-  Its `gaussianLoc*` fields are only ever set to NaN: there is no algorithm to port, so they are **omitted**.
+  Its `gaussianLoc*` fields are only ever set to NaN (lines 615-623). Default parameters remain (lines 182-204) but are
+  never used, so there is no algorithm to port and the fields are **omitted**, as you agreed. The `ksOpt*` and
+  `alphaRadius*` fields are also set to NaN (lines 625-633), but their values are computed just before, in `ks_opt`.
 - `nucEstConv3` (here and in `extractCellPeaks`) calls `conv3`, which does not exist, and masks the full image with a
   trap mask. The port uses `scipy.ndimage` on the trap's own sections. The two files normalise differently: by the cell
   mask in the first, by the image boundary in the second. Both are kept under separate names.
@@ -277,7 +287,7 @@ layout-sensitive part, and converted data lets it be tested against Matlab strai
 | Phase | Work | Done when |
 |---|---|---|
 | **0. Groundwork** (code written, see below) | Lazy `import baby`; extras; skeleton; CI on both bindings (offscreen) | `import baby` loads no TensorFlow; empty window opens on both |
-| **1. Data and conversion** | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`**, once real files are available |
+| **1. Data and conversion** (code written, see below) | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`**, once real files are available |
 | **2. Images** | File series, ND2, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
 | **3. Curation** | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
 | **4. Create and traps** | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
@@ -290,6 +300,12 @@ Python from 3.6 to 3.7. `baby.gui.qt` picks one binding for both qtpy and pyqtgr
 and then PyQt6. Tests pass on both bindings with Python 3.10 and 3.11. Modules from §4
 are added when they gain content. `baby`'s own `test_bud_assignment` already failed before this work (the current model
 segments 3 cells where the test expects 2), so CI runs only the GUI tests for now.
+
+**Phase 1 notes.** Tests use synthetic experiments, written as Matlab objects by `mat-io` itself in both v7 and v7.3, so
+they cannot show that real files will be read: **the go/no-go still needs a real experiment**. Outline drawing matches
+the Matlab helpers for 600/600 reference outlines. It is separate from `draw_radial`, so nothing changes in BABY's core.
+A position with 72,000 synthetic cells took 36 s and 0.5 GB to convert, then 0.5 s to open. `edits.py` and editing
+operations on outlines (morph, resample, interpolate) are left for phase 3, where they are used.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
