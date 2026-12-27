@@ -287,7 +287,7 @@ layout-sensitive part, and converted data lets it be tested against Matlab strai
 
 **Phase 0 notes.** `baby` now loads `BabyBrain`, `BabyCrawler` and its submodules on first access, which raises its minimum
 Python from 3.6 to 3.7. `baby.gui.qt` picks one binding for both qtpy and pyqtgraph: `QT_API` if set, otherwise PySide6
-and then PyQt6. Tests pass on both bindings with Python 3.11; 3.10 is covered only by the CI workflow. Modules from §4
+and then PyQt6. Tests pass on both bindings with Python 3.10 and 3.11. Modules from §4
 are added when they gain content. `baby`'s own `test_bud_assignment` already failed before this work (the current model
 segments 3 cells where the test expects 2), so CI runs only the GUI tests for now.
 
