@@ -58,7 +58,7 @@ Install with `pip install "baby-seg[gui,pyside6]"` or `[gui,pyqt6]`.
 | **qtpy** | Thin MIT shim; picks the installed binding. Rules: import Qt only through qtpy, use fully scoped enums (PyQt6 requires them), test both in CI. PySide6 is LGPL, PyQt6 is GPL; leaving the choice to the user keeps `baby` MIT |
 | **pyqtgraph** | Fast images, the track plot axes and draggable handles in one pure-Python dependency. Set `PYQTGRAPH_QT_LIB` from qtpy's choice before importing it |
 | **h5py** | Already installed by TensorFlow |
-| **tifffile / imageio** | Image file series. imageio is already a dependency |
+| **tifffile / imageio** | Image file series, and OME-TIFF and ImageJ stacks without Java. imageio is already a dependency |
 | **nd2** | Reads Nikon ND2 files without Java. Actively maintained, BSD-3. Installed and imported beside TensorFlow 2.14 and numpy 1.26; it brings dask. Very old (JPEG2000) files also need its `legacy` extra |
 | **bioio-bioformats** (optional) | The only route to full Bio-Formats parity, but needs Java and pulls in xarray/dask, so it stays out of the core. The underlying Bio-Formats library is GPL |
 | Not used | napari, zarr, pydantic, an ORM, a plugin system, async frameworks |
@@ -87,7 +87,7 @@ python/baby/gui/
     outlines.py        knots <-> pixels, morph, resample, interpolate, PCA rectangle
     store.py           HDF5 read/write (section 5)
   images/
-    readers.py         ImageReader protocol; file series; ND2; optional Bio-Formats
+    readers.py         ImageReader base class; file series; ND2; TIFF; optional Bio-Formats; stacks of files
     transform.py       flat field, flip, rotate, offset, projection, trap crops ([04 §6])
     cache.py           in-memory + HDF5 trap image cache
   processing/          no Qt imports; each step is a generator yielding progress
@@ -128,7 +128,7 @@ python/baby/gui/
   positions/<name>.h5        everything curation edits
   extracted/<name>.h5        extracted time series (regenerable)
   chamberResults_<group>.h5  as today, so baby-fit-grs still works
-  cache/<name>.h5            optional image cache (regenerable)
+  cache/<name>/<channel>.h5  optional image cache (regenerable)
   log.txt
 ```
 
@@ -288,7 +288,7 @@ layout-sensitive part, and converted data lets it be tested against Matlab strai
 |---|---|---|
 | **0. Groundwork** (code written, see below) | Lazy `import baby`; extras; skeleton; CI on both bindings (offscreen) | `import baby` loads no TensorFlow; empty window opens on both |
 | **1. Data and conversion** (code written, see below) | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`**, once real files are available |
-| **2. Images** | File series, ND2, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
+| **2. Images** (code written, see below) | File series, ND2, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
 | **3. Curation** | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
 | **4. Create and traps** | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
 | **5. Segment and retrack** | Model selection, worker, live view, overlap and mother machine trackers | Same labels and outlines as `baby-phone` on the same images; cancel works |
@@ -306,6 +306,28 @@ they cannot show that real files will be read: **the go/no-go still needs a real
 the Matlab helpers for 600/600 reference outlines. It is separate from `draw_radial`, so nothing changes in BABY's core.
 A position with 72,000 synthetic cells took 36 s and 0.5 GB to convert, then 0.5 s to open. `edits.py` and editing
 operations on outlines (morph, resample, interpolate) are left for phase 3, where they are used.
+
+**Phase 2 notes.** Checks made:
+- *Transforms and crops* match the original functions run in Octave, to within 1e-10, for flips, rotations of any angle,
+  offsets, flat fields, stacks and traps at the image edge. For angles that are not multiples of 90°, Octave's
+  `imrotate` stands in for Matlab's. If Matlab gives a slightly different image size, converted positions use the size
+  that Matlab saved.
+- *ND2 and TIFF* readers give the same pixels, dimensions, channels and times as Bio-Formats, for four public ND2 files
+  (up to 24 positions, 5 channels, 3 z) and synthetic TIFFs. **No real ND2 with several time points was available**, so
+  that is only tested with an imitation file.
+- *Speed* (2048 x 2048, 5 z, 100 traps): 0.18 s per frame from source, 0.46 s if rotated by an odd angle, 6 ms from the
+  disk cache. 300 frames of 100 traps use 0.4 GB of memory per channel. The limit is 2 GB by default.
+
+Differences from Matlab:
+- Images are cached at 16 bits, not 8. Display limits still come from the frames loaded so far, for each trap.
+- Saved images are ignored if the transform or traps have changed since. Matlab kept using them.
+- With arbitrary rotations, corners outside the image are filled with the image mean. Some were left at zero.
+- When files are stacked, all channels are listed, and one missing from a file is read as zeros. Only channels from the
+  last file were listed. Times of later files are known only for ND2; otherwise they are NaN, as before.
+- `scaledImSize` uses scikit-image's bicubic resizing, which is close to but not identical with `imresize`. Nothing in
+  the Matlab code sets it.
+- Left for when they are used: rebuilding the overview from cached traps (phase 3), and choosing a new location for
+  images that have moved (phase 4). Missing files raise an error until then.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
