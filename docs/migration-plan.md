@@ -1,0 +1,321 @@
+# Migration plan: baby-gui to Python/Qt
+
+Target: a standalone desktop app, `baby-gui`, shipped as `baby.gui` in the `baby` repo. It calls BABY in-process,
+stores data in HDF5 and runs on PySide6 or PyQt6. References like [05 §8.7] point to `components/`.
+
+## 1. Summary
+
+- **Keep**: the curation window (layouts, labels, shortcuts, colours), the creation window, all edit semantics, and the
+  processing steps that today exist only as Matlab commands.
+- **Replace**: `.mat` objects -> HDF5; HTTP/`baby-phone` -> direct `BabyCrawler` calls; ImageCache PNGs -> HDF5 cache;
+  Java progress windows, GUI Layout Toolbox, SLMtools, splinefit -> Qt/scipy.
+- **Main scope surprise**: trap selection, model choice, segmentation, retracking, extraction and export have no GUI
+  today ([06 §7]). A standalone app has no command prompt, so it needs a small Process UI for them.
+- The Matlab is about 27,500 lines excluding `external/`, much of it duplicated extractors, Omero variants and dead code.
+
+### What was tested for this plan
+
+| Question | Result |
+|---|---|
+| Do both Qt bindings install beside BABY's `tensorflow<=2.14`, `numpy<2`? | Dependencies resolve on Python 3.9, 3.10, 3.11 (Linux) with pyqtgraph, qtpy, h5py, tifffile. No full install was run |
+| Does one code path render on both? | Yes: the same qtpy/pyqtgraph script ran offscreen on PySide6 6.12.1 and PyQt6 6.12.0 (about 17 ms per 2187x729 RGB frame) |
+| Are outlines identical in Python? | Cartesian: 300/300 identical. Radial: `draw_radial` differs slightly (2/300 identical); with Matlab's sampling step 300/300 identical ([02 §7]) |
+| Can `.mat` class objects be read without Matlab? | `mat-io` 1.0.2 read its own Matlab-written samples (user/handle classes, function handles, Maps, tables; v7 and v7.3). **Not yet tried on a real `cExperiment.mat`** |
+| Can `mat-io` live in BABY's environment? | **No**: it needs numpy >= 2.2, BABY needs numpy < 2 |
+
+## 2. Decisions needed from you
+
+Defaults apply unless you say otherwise. Q1-Q3 affect the work most.
+
+| # | Question | Default |
+|---|---|---|
+| Q1 | Is OMERO still used, and for what? Much of the Matlab path looks broken ([04 §8, §10]) and `omero-py` is a heavy, awkward install | Last phase, optional extra: read images, download/upload experiment files. Nothing else depends on it |
+| Q2 | Reproduce Matlab bugs or fix them? (§9) | Fix and document; bug-compatible values are not offered |
+| Q3 | Which extraction variants do you use? | Port every measure that can run, once, in one engine (§6) |
+| Q4 | Curation images are displayed upside down (row 1 at the bottom, unlike the creation window; [05 §4.2]). Keep? | Keep, with one constant to flip it |
+| Q5 | Track colours reshuffle at every trap visit. Keep? | Stable colour per label, same `jet` palette |
+| Q6 | Must old PNG image caches stay readable? | No; regenerate |
+| Q7 | Can you supply one or two real experiments (`.mat` + images), ideally including a DISCO-era and a mother machine one? | Needed to finish phase 1; synthetic tests cannot prove conversion |
+
+## 3. Dependencies and packaging
+
+```toml
+[project.optional-dependencies]
+gui        = ["qtpy", "pyqtgraph", "h5py", "tifffile"]
+pyside6    = ["PySide6"]
+pyqt6      = ["PyQt6"]
+bioformats = ["bioio-bioformats"]      # brings a JVM; only for proprietary formats
+omero      = ["omero-py"]              # phase 7, if wanted
+
+[project.gui-scripts]
+baby-gui = "baby.gui.app:main"
+[project.scripts]
+baby-gui-convert = "baby.gui.convert.cli:main"
+```
+
+Install with `pip install "baby-seg[gui,pyside6]"` or `[gui,pyqt6]`.
+
+| Choice | Why |
+|---|---|
+| **qtpy** | Thin MIT shim; picks the installed binding. Rules: import Qt only through qtpy, use fully scoped enums (PyQt6 requires them), test both in CI. PySide6 is LGPL, PyQt6 is GPL; leaving the choice to the user keeps `baby` MIT |
+| **pyqtgraph** | Fast images, the track plot axes and draggable handles in one pure-Python dependency. Set `PYQTGRAPH_QT_LIB` from qtpy's choice before importing it |
+| **h5py** | Already installed by TensorFlow |
+| **tifffile / imageio** | Image file series. imageio is already a dependency |
+| **bioio-bioformats** (optional) | The only route to full Bio-Formats parity, but needs Java and pulls in xarray/dask, so it stays out of the core. The underlying Bio-Formats library is GPL |
+| Not used | napari, zarr, pydantic, an ORM, a plugin system, async frameworks |
+
+Python support for the GUI is **3.10 and 3.11**: TensorFlow 2.14 sets the ceiling and current pyqtgraph the floor.
+
+**Changes needed in `baby` itself** (small, separate commits):
+1. Make `baby/__init__.py` lazy (module `__getattr__`). Today `import baby` loads TensorFlow, which would delay every
+   launch and is not needed for curation.
+2. Add a sampling option to `draw_radial` that matches Matlab. The current default must not change: models depend on it.
+3. `ellipse_dims` from `MasterTracker` appears to be pixels *divided* by the model pixel size and is not rescaled
+   ([02 §10]). The GUI will compute ellipses from masks, so this does not block the port, but it is worth fixing upstream.
+
+`baby-phone` stays as it is for other clients. The GUI does not use it.
+
+## 4. Architecture
+
+```
+python/baby/gui/
+  app.py               entry point; start dialog (New / Open / Convert)
+  model/               no Qt imports
+    experiment.py      Experiment: positions, channels, metadata, marks, groups, config
+    position.py        Position: traps, cells, lineage, selection; dirty flag; per-trap view
+    edits.py           every curation edit as a function on a trap ([05 §8])
+    outlines.py        knots <-> pixels, morph, resample, interpolate, PCA rectangle
+    store.py           HDF5 read/write (section 5)
+  images/
+    readers.py         ImageReader protocol; file series; optional Bio-Formats
+    transform.py       flat field, flip, rotate, offset, projection, trap crops ([04 §6])
+    cache.py           in-memory + HDF5 trap image cache
+  processing/          no Qt imports; each step is a generator yielding progress
+    models.py          model-set filtering (from BabyBrain, [02 §3.3])
+    segment.py  traps.py  tracking.py  mm_retrack.py
+    lineage.py  extract.py  growth.py  export.py
+  convert/             mat_to_raw.py (isolated), raw_to_h5.py, export_raw.m (fallback), cli.py
+  ui/
+    curation.py  strip.py  overview.py  trackplot.py  controls.py
+    create.py  traps.py  process.py  progress.py  widgets.py
+```
+
+**Principles**
+- `model/`, `images/` and `processing/` are usable from a script or notebook, replacing `experiment_processing.m`. The
+  UI is a thin layer over them, and the logic is testable without a display.
+- One `Experiment` and one `Position` class. The Matlab subclasses per image source become different `ImageReader`s.
+- **Conventions**: 0-based indices, `(row, col)` coordinates and BABY's angle convention everywhere, converted once on
+  import. Cell labels stay 1-based (0 = none). Exported training files keep their 1-based names and metadata.
+- Time is always the raw frame index. Matlab mixes this with an index into processed frames, causing several bugs.
+- The active cell is stored as a label, not a list position.
+
+**In-process segmentation**
+- `modelsets.get(id)` once per model (kept loaded); one `BabyCrawler` per position; one `crawler.step()` per frame on
+  `(traps, rows, cols, z)` in the raw integer type. No transpose or rescaling is needed ([02 §3.4]).
+- Long jobs run in one worker `QThread` at a time. Progress arrives by signal, and a cancel flag is checked per frame.
+  The next frame is loaded while the current one is processed, as now.
+- The curation window is read-only for a position being processed.
+- To check early: UI responsiveness while TensorFlow and joblib run in the same process. If it is poor, run the same
+  generator in a `multiprocessing` (spawn) process.
+
+## 5. HDF5 format and conversion
+
+### Files
+
+```
+<experiment>/
+  experiment.h5              config, metadata, marks, groups
+  positions/<name>.h5        everything curation edits
+  extracted/<name>.h5        extracted time series (regenerable)
+  chamberResults_<group>.h5  as today, so baby-fit-grs still works
+  cache/<name>.h5            optional image cache (regenerable)
+  log.txt
+```
+
+One file per position mirrors the present design, limits damage from corruption and allows parallel processing.
+Position files are small, so each save writes a complete temporary file and swaps it in with `os.replace`; a crash
+cannot leave a half-written file. Extracted data is separate so that curation saves stay fast.
+
+### `positions/<name>.h5`
+
+Columnar tables, sorted by (trap, tp), instead of one HDF5 group per cell, which would be slow and large.
+
+| Path | Shape | Content |
+|---|---|---|
+| attrs | | `format`, `version`, position name, image shape, trap shape |
+| `/traps/centre` | (T, N, 2) float | row, col; NaN if not tracked |
+| `/timepoints/processed`, `/timepoints/error` | (T,) bool | |
+| `/cells/{tp,trap,label}` | (n,) int | one row per cell; empty traps have no rows |
+| `/cells/centre` | (n, 2) float32 | row, col within the trap image |
+| `/cells/knot_start` | (n+1,) int | offsets into `/knots` |
+| `/cells/spline` | (n,) uint8 | 0 radial, 1 cartesian (not recorded in Matlab) |
+| `/cells/{autogen,modified,focus,volume,ellipse}` | (n,...) | NaN = missing |
+| `/knots/{radius,angle}` | (k,) float32 | |
+| `/pixels/{cell,index}` | | outline pixels **only** where they cannot be regenerated exactly from the knots |
+| `/original/...` | | same layout; outlines before the first manual edit |
+| `/trap_status/{tp,trap,modified,error}` | (m,) | |
+| `/lineage/{trap,daughter,mother}`, `/selected/{trap,label}` | (m,) | replace the sparse matrices |
+| `/bud_probs/...` | ragged | only if requested at segmentation |
+
+`experiment.h5` holds image source, transform settings, trap templates, channels, positions with status flags, model
+config, extraction config, acquisition metadata, times (minutes), groups (`chamberMap`), and marks as `(pos, trap, tp)`
+rows using raw frames. Small nested settings are JSON attributes; arrays are datasets. Image paths are stored relative
+to one root with a prompt to relocate, replacing three separate Matlab routines.
+
+`version` is checked on open: newer is refused, older is upgraded in memory and written on the next save.
+
+### Converting existing experiments
+
+```
+cExperiment.mat + *cTimelapse.mat --(1)--> raw tree .h5 --(2)--> new format + report
+```
+
+1. **`mat_to_raw.py`** dumps the Matlab object tree unchanged. It carries inline script metadata (PEP 723), so
+   `uv run mat_to_raw.py` builds its own temporary environment and avoids the numpy conflict. It should not need Matlab,
+   the original classes or the `baby-gui-migration` stubs, because it reads class names and properties from the file.
+2. **`baby-gui-convert`**, in BABY's environment, maps the raw tree to the new format. All schema knowledge is here,
+   including DISCO class names and legacy variants ([01 §11]).
+
+**Fallback**: `export_raw.m` writes the same raw tree from Matlab, so step 2 is unchanged if `mat-io` cannot read, or
+is too slow on, real files. Large nested structs are the main risk, so this is tested first.
+
+Rules:
+- Source files are never modified.
+- Outlines are regenerated from knots and compared with the stored mask; any mismatch keeps the stored pixels.
+- `ellipse`, `volume` and `bud_probs` whose length disagrees with the labels are dropped and reported, because
+  Matlab edits can misalign them.
+- `marks` are mapped from processed-frame index to raw frame.
+- Nothing is lost silently: unmapped fields go under `/legacy` or are listed in the report, with counts of cells,
+  tracks, mothers, edits and marks before and after.
+- The start dialog's **Convert** button runs both steps when `uv` is available, otherwise it shows the command.
+
+## 6. Feature mapping
+
+| Matlab | Python | Notes |
+|---|---|---|
+| `babyGUI` | `ui/curation.py` + `model/edits.py` | §7 |
+| `babyCreateGUI` | `ui/create.py` | Same tabs; stubs made functional; file series also offered |
+| `cTrapSelectDisplay` | `ui/traps.py` | Same clicks; adds Accept/Cancel; warns before discarding cells |
+| `posOverviewGUI` | `ui/overview.py`, read-only | Live segmentation view |
+| `BabyBrain`, `BabyConfig` | `processing/models.py` + `baby.modelsets` | Model filtering kept; URL and sessions dropped |
+| Trap detection, drift tracking | `processing/traps.py` | `match_template`, FFT correlation; Matlab peak-picking rules |
+| `trackCellsOverlap`, `...Divide` | `processing/tracking.py` | |
+| `mmRetrackCells` | `processing/mm_retrack.py` | Direct port; BABY's `MMTracker` is not equivalent |
+| `assignMothers`, auto-selection, lineage extraction | `processing/lineage.py` | |
+| `extractCellData*` | `processing/extract.py` | One loop plus a registry of named measures: default, mother machine, params-only, stacks, dilated and peaks |
+| `grsFromCellInf`, `grData`, `fastGRextraction` | `processing/growth.py` | Below |
+| `exportCurated`, `exportStacks`, `save_tiled`, CSV | `processing/export.py` | Uses `baby.io.save_tiled_image`; same filenames and JSON keys |
+| `ImageCache` | `images/cache.py` | Raw dtype with display range applied at draw time, so no re-quantisation; byte limit |
+| `parseLogFile` | `images/readers.py` | Regexes checked against a real log |
+| `babyLogging`, `Progress` | `logging` + `ui/progress.py` | Same log lines, now including tracebacks |
+
+**Growth rates.** SLMtools is replaced by a least-squares cubic B-spline with equally spaced knots and the same monotone
+constraint for daughters (`scipy.optimize.lsq_linear`), and `sgolay` by `scipy.signal.savgol_filter`. BABY's existing
+Gaussian process is offered as a third method. Values will be close to, not identical with, SLMtools; tests will state
+the tolerance. Free-knot fitting (`slmfree`) is left out unless you use it.
+
+**Not ported**, because it cannot run or is never used: `trackCells` and `findMotherIndex` (missing dependency),
+`extractCellDataNucLocVariants` and `makeSegmentationMovie` (undefined references), `extractCellPeaks`' 3-D estimate,
+`compileCellInformationParamsOnly`, `Nursery`, `AutoSaving`, `LinkedFile`, `uiLinkedFile`, `palette`, `MemAware`.
+
+## 7. User interface
+
+### Curation window
+Follow [05 §4-§8] literally: three layouts, 500x370 px control block, Navigate/Options/Annotate tabs, identical label
+text, 12 edit modes, the same shortcuts, colours and blending formulas.
+
+| Element | Implementation |
+|---|---|
+| Image strip | One composed RGB array in a pyqtgraph `ImageItem`; arrows, red contour and handles as items above it that let clicks through |
+| Overview | `ImageItem`; click selects the nearest trap |
+| Track plot | `PlotItem` with 50/100/200 px heights, moving time line |
+| Controls | Standard Qt widgets in fixed proportions |
+| Shortcuts | Handled at window level, so they work while a list has focus. Arrow keys and space stay with the focused list or menu |
+
+Deliberate differences:
+- The window can be resized. It opens at the size and proportions Matlab would choose.
+- Clicks use the exact view transform, not Matlab's 0.6 px offset, and account for zoom only on the zoomed tile.
+- Marks are saved on position change as well as on close. In Matlab a crash loses them.
+- "Save cTimelapse..." and "Save cExperiment..." keep their positions but read "Save position" and "Save experiment".
+- Local cache buttons (Create/Load/Save) stay and use the HDF5 cache.
+
+Not added, to avoid bloat: undo/redo, themes, tooltips, scroll-wheel zoom. The per-trap edit functions make undo cheap
+to add later; Matlab has none.
+
+### Creation window and processing
+The creation window keeps its layout: tabs on the left (Files, Traps, Metadata, Settings, Process), image preview on
+the right. The **Process** tab already has Create, Segment, Curate and Extract buttons, of which only Create works. The
+same panel becomes the home of the missing steps, and opens for existing experiments too:
+
+| Button | Opens / does | Replaces |
+|---|---|---|
+| Create... | validate and save | same |
+| Traps... | trap selection per position, drift tracking, time range | `identifyTrapsTimelapses`, `trackTrapsInTime`, `selectTPToProcess` |
+| Segment... | model (channel/camera/zoom/z filters), positions, options; live view | `babyBrain.config`, `babySegment` |
+| Retrack... | mother machine or overlap, parameters | `mmRetrackCells`, `trackCellsOverlap*` |
+| Curate... | curation window | `babyGUI` |
+| Extract... | channels, measures, lineage | `setExtractParameters`, `extractCellInformation`, `babyExtractLineage` |
+| Export... | groups and growth rates, training images, CSV | `compileChambers`, `exportCurated`, `exportDataToCSV` |
+
+Each is one form with a position list, parameters and Run, built from shared widgets. Rare maintenance commands
+(copy, crop time points, clear segmentation, channel offsets, flat field, relocate images) go in a single menu.
+
+## 8. Phases
+
+Each phase ends in something usable and tested. Curation comes before processing: it is the largest and most
+layout-sensitive part, and converted data lets it be tested against Matlab straight away.
+
+| Phase | Work | Done when |
+|---|---|---|
+| **0. Groundwork** | Lazy `import baby`; extras; skeleton; CI on both bindings (offscreen) | `import baby` loads no TensorFlow; empty window opens on both |
+| **1. Data and conversion** | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`** |
+| **2. Images** | File series, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
+| **3. Curation** | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
+| **4. Create and traps** | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
+| **5. Segment and retrack** | Model selection, worker, live view, overlap and mother machine trackers | Same labels and outlines as `baby-phone` on the same images; cancel works |
+| **6. Extract and export** | Measures, lineage, growth rates, exports, docs | Training export loads with `baby.io`; `baby-fit-grs` reads the results; README workflow runs start to finish |
+| **7. OMERO** (if wanted) | Reader, annotations | Agreed operations work against a test server |
+
+Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
+
+### Testing
+- **Reference data from Matlab** is the main safeguard for trap detection, `mmRetrackCells`, extraction and growth rates.
+  A short script for you to run on a small experiment will save inputs and outputs. The outline helpers also run in
+  Octave; whether the larger routines do is untested.
+- `edits.py`: one test per operation, including effects on earlier/later frames and lineage; random edit sequences must
+  keep labels unique per trap and frame.
+- `store.py`: save/load round trip, interrupted save, version upgrade.
+- UI: a few smoke tests per window on both bindings, driving shortcuts and clicks. Layout is checked by eye.
+
+## 9. Matlab bugs: proposed handling
+
+The first two affect existing results or data, so they matter beyond the port. All five were confirmed in the source.
+
+| Bug | Effect | Port |
+|---|---|---|
+| Default extractor builds the background mask from a stale loop index (`extractCellDataStandardParfor.m:203-208`) | `imBackground` for **every cell** excludes the cells of the last trap instead of its own | Fix. Values will differ from Matlab |
+| `exportCurated.m:334` looks up lineage by the trap's rank within a frame, though it is stored by rank over all exported traps | Wrong `buds` in **BABY training data** when a frame has only some of the marked traps | Fix. **Check past exports made this way** |
+| Morph-to-click compares angles without wrapping (`edit_radii_from_point.m`) | May move the wrong knot on BABY outlines, whose angles can be negative | Fix |
+| Knot resampling has misplaced operators: `(axmaj+axmin+tan^2)`, should be `(axmaj+axmin*tan^2)` (`InitialiseControls.m:781`) | Knots misplaced on elongated cells: under 1 degree with 8 knots, up to about 23 with 10 | Fix |
+| Exclusion zones are never applied when the trap selector opens (`cTrapSelectDisplay.m:49,76`) | No red boxes; edge traps are kept | Fix; zones can be switched off |
+
+Reported by the survey, to confirm when each part is ported: curated Prev/Next order, track row order, copy at the ends
+of the series crashing, changing position when trap 1 is empty, daughter ellipse minor axis never set, mother machine
+`trapBgd*` measured over cells instead of background, excluded-trap indices. The default is to fix them. Full lists:
+[01 §13], [02 §10], [03 §13], [04 §10], [05 §11], [06 §8].
+
+## 10. Risks
+
+| Risk | Mitigation |
+|---|---|
+| `mat-io` fails or is slow on real files | First task of phase 1; Matlab exporter writes the same intermediate |
+| `mmRetrackCells` port is subtly wrong (550 lines of index shifting) | Line-by-line port with reference outputs, including intermediate states |
+| UI stalls during segmentation | Check at the start of phase 5; process fallback uses the same generator |
+| Images look different (rotation, resizing and quantiles vary between libraries) | 90-degree rotations are exact; tolerance tests for the rest |
+| Bio-Formats needs Java | Optional extra; most TIFF data will not need it |
+| Scope creep | Anything not in a component document needs an explicit decision |
+
+## 11. Licensing
+
+Both repositories are MIT, but baby-gui's notice also credits *Peter Swain, 2014*. Ported code is a derivative, so
+add that line to `baby`'s licence. No code from `matlab/external` is carried over.
