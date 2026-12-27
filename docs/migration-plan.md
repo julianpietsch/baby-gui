@@ -289,7 +289,7 @@ layout-sensitive part, and converted data lets it be tested against Matlab strai
 | **0. Groundwork** (code written, see below) | Lazy `import baby`; extras; skeleton; CI on both bindings (offscreen) | `import baby` loads no TensorFlow; empty window opens on both |
 | **1. Data and conversion** (code written, see below) | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`**, once real files are available |
 | **2. Images** (code written, see below) | File series, ND2, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
-| **3. Curation** | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
+| **3. Curation** (code written, see below) | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
 | **4. Create and traps** | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
 | **5. Segment and retrack** | Model selection, worker, live view, overlap and mother machine trackers | Same labels and outlines as `baby-phone` on the same images; cancel works |
 | **6. Extract and export** | Measures, lineage, growth rates, exports, docs | Training export loads with `baby.io`; `baby-fit-grs` reads the results; README workflow runs start to finish |
@@ -328,6 +328,31 @@ Differences from Matlab:
   the Matlab code sets it.
 - Left for when they are used: rebuilding the overview from cached traps (phase 3), and choosing a new location for
   images that have moved (phase 4). Missing files raise an error until then.
+
+**Phase 3 notes.** All controls in [05 §5], shortcuts and mouse actions in [05 §6] and edits in [05 §8] are present.
+**Your comparison with Matlab is still needed**: layouts have only been checked against the written description, with
+synthetic images. Checks made:
+- *Interpolated outlines* ("Best guess") match the original `runAutoGen`, run in Octave, for 22 random tracks. Other
+  edits are tested for their effects on tracks and lineages, including with random sequences of edits.
+- *Window*: 32 tests, most using keys, clicks and drags, pass on both bindings and also at the scale of high resolution
+  screens. It has not been tried on a real desktop.
+- *Speed* (2048 x 2048, 100 traps, 300 frames): redrawing takes 1 ms for the strip, 80 ms for the overview and 20 ms for
+  the plot of a trap with 70 cells. The overview waits until you stop moving through time.
+
+Differences from Matlab, besides those in §7:
+- Problems appear in a status bar at the bottom of the window, rather than in the console or a dialog.
+- Clicks and drags: small, quick drags work, as does a click where the mouse slips. The handle for rotation is moved if
+  it would fall outside of the images. While an outline has handles, clicks elsewhere in its column do nothing, even if that is
+  not the current time point; clicks in other columns still morph, as in Matlab.
+- "Reverse space bar" is labelled (R), as it needs shift. Track colours are the same on each visit to a trap.
+- Breaking or joining an entire track keeps its mother and selection. A track cut part way through is as before.
+- A cell cannot be made the daughter of itself or its descendants.
+- New cells never take the label of one that was removed, so that the original outline can still be restored.
+- The overview and plot are updated after dragging a handle.
+- `ImageCache.txt` still identifies a local cache, but the images are in HDF5. Old PNG caches are not read.
+
+Added for this phase: a prompt for the new location of images that have moved, and `baby-gui <folder>`. The main window
+has just one button until phase 4.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
