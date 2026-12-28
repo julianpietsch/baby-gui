@@ -386,7 +386,23 @@ Differences from Matlab, besides fixing the exclusion zones (§9):
   numbering: it is an option to remove cells from time points that will not be processed.
 - Conversion of Matlab experiments can be started from the main window.
 
-Drift tracking blocks the window, apart from its progress bar and cancel button, until the worker thread of phase 5.
+**Phase 5 notes.** Cells can be segmented and tracked from the main window. Code is in
+`processing/{models,segment,tracking,mm_retrack}.py` and `ui/{segment,process,progress}.py`. Checks made:
+- *Segmentation* matches a live `baby-phone` server on real test images (4 traps, 5 frames, 41 cells): same labels and
+  mothers, with outlines within 1.2e-4 pixels.
+- *Mother machine tracker* matches the original, run in Octave, for 12 synthetic time series of 30 frames. So do the
+  overlap trackers for 6, except from any frame where Matlab gave two cells of a trap the same label (2 of 6 with
+  divisions). Here, the later of these cells gets a new label.
+- *Windows*: segmentation, its live view, cancelling and tracking again are tested on both bindings.
+
+Differences from Matlab:
+- All long tasks, including drift tracking, now run in another thread, so windows can be moved and redrawn meanwhile.
+  They are still modal, as edits to an experiment while it is being processed could be lost.
+- Model selection, its options and tracking again have windows. These were only available from the command line.
+- A position is only replaced once all of its time points are done, so cancelling or an error leaves it as it was.
+- Mothers are assigned once, at the last time point. If only some time points are segmented, those cells get new labels.
+- The list of models is downloaded as by `baby.modelsets`; without a connection, only models already present are shown.
+- `ellipseDims` from BABY are not stored, as their units are inconsistent. Lineage extraction computes them from masks.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
