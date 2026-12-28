@@ -436,6 +436,9 @@ Values that differ from Matlab on purpose:
 included that area itself since February 2021 (`13ed967`), so for anything segmented later it is counted twice. The
 default is now `conical`; the other remains for older data.
 
+**Crash with PyQt6.** Garbage collection in the thread of a long task could rarely crash the application while a closed
+window was being deleted. This began with phase 5. Only the main thread now collects garbage during such tasks.
+
 Other choices:
 - `fastGRextraction` is not a separate function: use "Select...", "Extract..." with "Shape only", then "Compile...".
 - Growth rates by `baby-fit-grs --split-at-birth` need all daughters, so compile with "Remove and join daughters" off.
