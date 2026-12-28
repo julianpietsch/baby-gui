@@ -31,8 +31,8 @@ stores data in HDF5 and runs on PySide6 or PyQt6. References like [05 §8.7] poi
 | Q2 | Reproduce Matlab bugs or fix them? (§9) | **Fix** and document; bug-compatible values are not offered |
 | Q3 | Which extraction variants? | **All**, once each, in one engine, including the two that cannot run in Matlab (§6) |
 | Q4 | Curation images are displayed upside down (row 1 at the bottom, unlike the creation window; [05 §4.2]) | **Keep** |
-| Q5 | Track colours reshuffle at every trap visit | Default, not yet confirmed: stable colour per label, same `jet` palette |
-| Q6 | Must old PNG image caches stay readable? | Default, not yet confirmed: no; regenerate |
+| Q5 | Track colours reshuffle at every trap visit | **Stable** colour per label, same `jet` palette, with a "Shuffle track colours" button in the Options tab |
+| Q6 | Must old PNG image caches stay readable? | **No**; regenerate |
 | Q7 | Real experiments for testing (`.mat` + images), ideally including a DISCO-era and a mother machine one | Available later. Phase 1 can start with synthetic files, but its go/no-go waits for real ones |
 | Q8 | File formats | **ND2 added**, through the `nd2` package |
 
@@ -277,7 +277,7 @@ same panel becomes the home of the missing steps, and opens for existing experim
 | Export... | groups and growth rates, training images, CSV | `compileChambers`, `exportCurated`, `exportDataToCSV` |
 
 Each is one form with a position list, parameters and Run, built from shared widgets. Rare maintenance commands
-(copy, crop time points, clear segmentation, channel offsets, flat field, relocate images) go in a single menu.
+(copy, crop time points, clear segmentation, channel offsets, flat field, relocate images) go in the Settings tab.
 
 ## 8. Phases
 
@@ -290,7 +290,7 @@ layout-sensitive part, and converted data lets it be tested against Matlab strai
 | **1. Data and conversion** (code written, see below) | `model/`, `store.py`, outlines, converter, fallback exporter | A real experiment converts with matching counts, and outlines match the Matlab masks. **Go/no-go for `mat-io`**, once real files are available |
 | **2. Images** (code written, see below) | File series, ND2, transforms, trap crops, cache; Bio-Formats extra | Trap crops match Matlab output within a stated tolerance |
 | **3. Curation** (code written, see below) | Strip, overview, track plot, controls, all edits | Every row of [05 §5, §6, §8] is checked off; side-by-side screenshots reviewed by you |
-| **4. Create and traps** | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
+| **4. Create and traps** (code written, see below) | Creation window, trap selection, drift tracking | New experiment created from images without Matlab |
 | **5. Segment and retrack** | Model selection, worker, live view, overlap and mother machine trackers | Same labels and outlines as `baby-phone` on the same images; cancel works |
 | **6. Extract and export** | Measures, lineage, growth rates, exports, docs | Training export loads with `baby.io`; `baby-fit-grs` reads the results; README workflow runs start to finish |
 | **7. OMERO** (deferred) | Reader, annotations | Agreed operations work against a test server |
@@ -352,7 +352,41 @@ Differences from Matlab, besides those in §7:
 - `ImageCache.txt` still identifies a local cache, but the images are in HDF5. Old PNG caches are not read.
 
 Added for this phase: a prompt for the new location of images that have moved, and `baby-gui <folder>`. The main window
-has just one button until phase 4.
+had just one button until phase 4.
+
+**Phase 4 notes.** An experiment can be created from images, and its traps selected and tracked, without Matlab. Code is in
+`processing/{create,traps,maintain,log}.py` and `ui/{create,traps,maintain,convert,locate,preview}.py`. Checks made:
+- *Detection and drift tracking* match the original functions, run in Octave: the prediction image to 1e-9, and every trap
+  location exactly, for 6 images and 4 time series (up to 170 frames, with resets, jumps and lost frames). `iqr` and
+  `nanmedian` were replaced by equivalents in Octave.
+- *Windows*: tests use clicks and drags on both bindings, including the whole workflow from adding files to curation.
+  All images were synthetic, and nothing has been tried on a real desktop.
+- *Speed* (2048 x 2048): 1 s to find traps, and 0.05 s per frame to track drift besides reading the image.
+
+Known limitation, **kept from Matlab**: detection stops at a maximum below `median - 2 * iqr` of those so far. If traps are
+very alike, this can be after only a few of them (for one synthetic image, 5 of 40). The others must be added by clicking.
+
+Differences from Matlab, besides fixing the exclusion zones (§9):
+- The window stays open after "Create...", and is then for processing that experiment. "Open experiment..." shows the same
+  window. Its image has traps brightened, so drift tracking can be checked by moving through time.
+- Existing experiments are never overwritten. The pixel size must be given if the images do not have one; it was 1 before.
+- "Time interval" now has an effect: it replaces any times found with the images. It was never read.
+- The preview shows images after any stacking. "...done", the x and y sliders, and the tables now work. Labels rename
+  channels or positions, and "Add" makes a group from the positions selected in the table.
+- Changing the flip or rotation removes the template, which would no longer match.
+- "Add folder..." is for a separate file for each image, which needed the command line. Folders for each position are
+  described by a template for file names, instead of the search strings of `babyExperiment`.
+- Channels only get names with a z section, such as `Brightfield_001`, if there is more than one.
+- Trap selection has Accept, Cancel and "Detect again". Accepting traps as they were keeps cells; otherwise it asks before
+  removing them. Marks for the position are removed with its cells.
+- Tracking: a trap that leaves the image returns to its place if the image drifts back, where it could be displaced after a
+  change of reference image. Missing images are skipped. The minimum correlation of 0.05 always applies, not only at first.
+- `log.txt` has the same lines as in Matlab, plus tracebacks. Adding and removing each trap is not logged, only the total.
+- Maintenance commands are in the Settings tab, which was empty, rather than a menu. Cropping time points keeps their
+  numbering: it is an option to remove cells from time points that will not be processed.
+- Conversion of Matlab experiments can be started from the main window.
+
+Drift tracking blocks the window, apart from its progress bar and cancel button, until the worker thread of phase 5.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
