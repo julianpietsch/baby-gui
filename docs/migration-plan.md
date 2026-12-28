@@ -216,10 +216,10 @@ Rules:
 | `parseLogFile` | `images/readers.py` | Regexes checked against a real log |
 | `babyLogging`, `Progress` | `logging` + `ui/progress.py` | Same log lines, now including tracebacks |
 
-**Growth rates.** SLMtools is replaced by a least-squares cubic B-spline with equally spaced knots and the same monotone
-constraint for daughters (`scipy.optimize.lsq_linear`), and `sgolay` by `scipy.signal.savgol_filter`. BABY's existing
-Gaussian process is offered as a third method. Values will be close to, not identical with, SLMtools; tests will state
-the tolerance. Free-knot fitting (`slmfree`) is left out unless you use it.
+**Growth rates.** SLMtools is replaced by a port of the cubic spline that it fits, with the same equally spaced knots,
+regularisation and monotone constraint for daughters, and `sgolay` by `scipy.signal.savgol_filter`. BABY's existing
+Gaussian process is offered as a third method. Values agree with SLMtools to rounding error (phase 6 notes). Free-knot
+fitting (`slmfree`) is left out unless you use it.
 
 **Extraction variants that cannot run in Matlab.** Both are ported as reconstructions, marked as such in the code, with
 tests on synthetic cells because no Matlab reference values can exist.
@@ -403,6 +403,45 @@ Differences from Matlab:
 - Mothers are assigned once, at the last time point. If only some time points are segmented, those cells get new labels.
 - The list of models is downloaded as by `baby.modelsets`; without a connection, only models already present are shown.
 - `ellipseDims` from BABY are not stored, as their units are inconsistent. Lineage extraction computes them from masks.
+
+**Phase 6 notes.** Cells can be selected, measured and compiled from the main window.
+
+Done: `model/extracted.py`, `processing/{measures,extract,lineage,growth,compile,export}.py`, `ui/extract.py`.
+
+Compared with the original functions, run in Octave on synthetic data (`tests/gui-data/matlab-extracted.npz`):
+- Six extraction methods, `assignMothers`, `extractMotherDaughterArea` and `grsFromCellInf` (spline and
+  Savitzky-Golay, all three ways to handle births) agree to rounding error, except for the fixes below.
+- Octave lacks some functions, so stand-ins were written for `lsqlin`, `savitzkyGolayFilt`, `imgaussfilt`, `medfilt1`,
+  `strel` and `fspecial('log')`. The kernel from `imresize` was supplied by the port, so it is **not** independently checked.
+- The two reconstructed parts (`nucEstConv3`, Kolmogorov-Smirnov background) have no Matlab values. The second recovers
+  the known background and radius of a synthetic nucleus.
+
+Values that differ from Matlab on purpose:
+
+| Field or step | Change |
+|---|---|
+| `imBackground` | Leaves out the cells of its own trap (section 9) |
+| `smallmax5`, with nuclear marker | Convolution was misaligned with the cell |
+| `trapBgd*`, mother machine | Measured outside cells, not inside |
+| `pillmean`, `pillmedian` | Mask from exact distances to the axis, not `poly2mask`; 1-2% different |
+| `split` at births | Includes the last time point |
+| `cumulative` at births | Allows for two daughters born together |
+| Joined daughters | Three or more parts can be joined; fits stay with the correct daughter |
+| Daughter ellipses | The minor axis is saved. Ellipses are always from masks |
+| Training exports | Correct `buds` and time points |
+| Missing values | NaN, not 0. Coordinates start from 0 in `extracted/`, and from 1 in results and CSV files |
+| Positions of unequal length | Padded to the longest, not cut to the shortest |
+
+**Volume.** `grsFromCellInf` uses `conical-corrected` by default, which adds the area to the conical volume. BABY has
+included that area itself since February 2021 (`13ed967`), so for anything segmented later it is counted twice. The
+default is now `conical`; the other remains for older data.
+
+Other choices:
+- `fastGRextraction` is not a separate function: use "Select...", "Extract..." with "Shape only", then "Compile...".
+- Growth rates by `baby-fit-grs --split-at-birth` need all daughters, so compile with "Remove and join daughters" off.
+- Assigning mothers again is off by default when extracting, as it would replace edits.
+- Flat field images, `maskonly`, the shift between channels and background by experiment are only available from Python,
+  as arguments of `extract`.
 
 Phases 4 and 6 can run in parallel with 5. The Matlab repo stays usable throughout.
 
